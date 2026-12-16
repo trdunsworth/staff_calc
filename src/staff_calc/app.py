@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import subprocess
 from pathlib import Path
 
 from textual.app import App, ComposeResult
@@ -406,6 +407,7 @@ class StaffCalcApp(App[None]):
         with Horizontal(id="actions"):
             yield Button("Calculate", id="btn-calc", variant="primary")
             yield Button("Export Markdown", id="btn-export", variant="default")
+            yield Button("Run Tests", id="btn-run-tests", variant="default")
             yield Static(id="status")
         yield ResultsPanel(id="results-panel")
         yield Footer()
@@ -423,6 +425,8 @@ class StaffCalcApp(App[None]):
             self._build_nena_plan()
         elif event.button.id == "btn-pick":
             self._pick_recommendation()
+        elif event.button.id == "btn-run-tests":
+            self._run_tests()
 
     def _get_float(self, input_id: str) -> float | None:
         try:
@@ -584,6 +588,64 @@ class StaffCalcApp(App[None]):
         self._set_status(
             f"Recommended: {pick.recommended_agents} agents ({pick.method}) · "
             f"gross {pick.gross_agents} · consensus {pick.consensus_level:.0%}"
+        )
+
+    # ------------------------------------------------------------------
+    # Test runner (run pytest from within the TUI)
+    # ------------------------------------------------------------------
+
+    def _run_tests(self) -> None:
+        """Run the pytest suite in a background thread and show results."""
+        self._set_status("Running tests...", error=False)
+        panel = self.query_one("#results-panel", ResultsPanel)
+        panel.remove_children()
+        panel.mount(Label("Running test suite...", classes="section-title"))
+
+        def worker() -> None:
+            result = subprocess.run(
+                ["uv", "run", "pytest"],
+                capture_output=True,
+                text=True,
+                cwd=".",
+            )
+            self.call_from_thread(self._show_test_results, result)
+
+        self.run_worker(worker, thread=True)
+
+    def _show_test_results(self, result: subprocess.CompletedProcess) -> None:
+        """Render pytest output into the results panel."""
+        panel = self.query_one("#results-panel", ResultsPanel)
+        panel.remove_children()
+
+        passed = result.returncode == 0
+        status_word = "PASSED" if passed else "FAILED"
+        panel.mount(
+            Label(f"Test Results — {status_word}", classes="section-title")
+        )
+        panel.mount(
+            Static(
+                f"Exit code: {result.returncode}",
+                classes="result-row",
+            )
+        )
+
+        if result.stdout:
+            panel.mount(Label("Standard output", classes="section-title"))
+            # Show the tail of the output (most relevant lines first).
+            for line in result.stdout.splitlines()[-60:]:
+                panel.mount(Static(line, classes="result-detail"))
+
+        if result.stderr:
+            panel.mount(Label("Standard error", classes="section-title"))
+            for line in result.stderr.splitlines()[-30:]:
+                panel.mount(Static(line, classes="result-detail"))
+
+        if not result.stdout and not result.stderr:
+            panel.mount(Static("(no output)", classes="result-detail"))
+
+        self._set_status(
+            f"Tests {status_word.lower()} (exit {result.returncode})",
+            error=not passed,
         )
 
     def _export_markdown(self) -> None:
